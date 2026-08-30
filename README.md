@@ -53,13 +53,21 @@ A local-first AI assistant for research, document understanding, long-term memor
 ## Quick Start
 
 1. Copy `.env.example` to `.env` and adjust values if needed.
-2. Start the backend from the project root:
+2. Start the app from the project root without manually activating a virtual environment:
+
+```powershell
+pwsh ./start_localai.ps1
+```
+
+This script creates `.venv` automatically when needed and installs the Python dependencies from `requirements.txt` before launching the backend and frontend.
+
+3. If you want to run the backend directly instead, you can still use the project environment or a system Python once dependencies are installed:
 
 ```powershell
 python server.py
 ```
 
-3. Start the frontend from the frontend folder:
+4. Start the frontend from the frontend folder if you only want the UI:
 
 ```powershell
 cd frontend
@@ -67,7 +75,7 @@ npm install
 npm run dev
 ```
 
-4. Open the frontend at:
+5. Open the frontend at:
 
 - http://localhost:5173
 

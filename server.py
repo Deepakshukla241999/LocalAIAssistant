@@ -1,6 +1,7 @@
 import os
 import shutil
 import sqlite3
+from datetime import datetime
 
 import ollama
 from fastapi import FastAPI, File, UploadFile
@@ -12,7 +13,52 @@ from documents.chunker import chunk_text
 from documents.loader import extract_text_from_pdf
 from memory_manager import ensure_facts_schema, get_relevant_facts, process_and_save_facts
 from rag.retriever import retrieve_paper_context
-from rag.vector_store import add_document_chunks, init_vector_store
+from rag.vector_store import add_document_chunks, delete_document_by_title, init_vector_store
+
+
+def ensure_chat_history_schema(conn: sqlite3.Connection):
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            domain TEXT DEFAULT 'research'
+        )
+        """
+    )
+    columns = [row[1] for row in cursor.execute("PRAGMA table_info(messages)").fetchall()]
+    if "domain" not in columns:
+        cursor.execute("ALTER TABLE messages ADD COLUMN domain TEXT DEFAULT 'research'")
+    conn.commit()
+
+
+def save_chat_message(role: str, content: str, domain: str = "research"):
+    with sqlite3.connect(DB_PATH) as conn:
+        ensure_chat_history_schema(conn)
+        conn.execute(
+            "INSERT INTO messages (role, content, timestamp, domain) VALUES (?, ?, ?, ?)",
+            (role, content, datetime.now().isoformat(), (domain or "research").strip().lower()),
+        )
+        conn.commit()
+
+
+def load_chat_history(domain: str | None = None) -> list[dict]:
+    with sqlite3.connect(DB_PATH) as conn:
+        ensure_chat_history_schema(conn)
+        if domain is not None:
+            selected_domain = domain.strip().lower()
+            rows = conn.execute(
+                "SELECT role, content FROM messages WHERE domain = ? ORDER BY id ASC",
+                (selected_domain,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT role, content FROM messages ORDER BY id ASC",
+            ).fetchall()
+    return [{"role": row[0], "content": row[1]} for row in rows]
 
 
 class ChatRequest(BaseModel):
@@ -51,8 +97,11 @@ def create_app() -> FastAPI:
             paper_context = retrieval_data["context_string"]
             sources_used = retrieval_data["source_list"]
             if not paper_context.strip():
+                reply = f"No papers are available for the {get_domain_profile(domain_name)['label']} domain yet."
+                save_chat_message("user", user_input, domain_name)
+                save_chat_message("assistant", reply, domain_name)
                 return {
-                    "reply": f"No papers are available for the {get_domain_profile(domain_name)['label']} domain yet.",
+                    "reply": reply,
                     "mode_used": request.mode,
                     "domain_used": domain_name,
                     "sources": [],
@@ -62,8 +111,11 @@ def create_app() -> FastAPI:
             process_and_save_facts(user_input, domain=domain_name)
             long_term_context = get_relevant_facts(user_input, domain=domain_name)
             if "No highly relevant long-term memories found" in long_term_context:
+                reply = f"No memories are available for the {get_domain_profile(domain_name)['label']} domain yet."
+                save_chat_message("user", user_input, domain_name)
+                save_chat_message("assistant", reply, domain_name)
                 return {
-                    "reply": f"No memories are available for the {get_domain_profile(domain_name)['label']} domain yet.",
+                    "reply": reply,
                     "mode_used": request.mode,
                     "domain_used": domain_name,
                     "sources": [],
@@ -74,13 +126,39 @@ def create_app() -> FastAPI:
             {"role": "system", "content": build_system_prompt(domain_name)},
             {"role": "user", "content": prompt},
         ])
+        reply = response["message"]["content"]
+        save_chat_message("user", user_input, domain_name)
+        save_chat_message("assistant", reply, domain_name)
 
         return {
-            "reply": response["message"]["content"],
+            "reply": reply,
             "mode_used": request.mode,
             "domain_used": domain_name,
             "sources": sources_used,
         }
+
+    @app.get("/api/chat/history")
+    def get_chat_history(domain: str | None = None):
+        try:
+            return {"messages": load_chat_history(domain=domain)}
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    @app.delete("/api/chat/history")
+    def clear_chat_history(domain: str | None = None):
+        try:
+            with sqlite3.connect(DB_PATH) as conn:
+                ensure_chat_history_schema(conn)
+                if domain is not None:
+                    selected_domain = domain.strip().lower()
+                    conn.execute("DELETE FROM messages WHERE domain = ?", (selected_domain,))
+                    conn.commit()
+                    return {"message": f"Chat history cleared for {selected_domain}."}
+                conn.execute("DELETE FROM messages")
+                conn.commit()
+            return {"message": "Chat history cleared."}
+        except Exception as exc:
+            return {"error": str(exc)}
 
     @app.post("/api/upload")
     async def upload_pdf(file: UploadFile = File(...), domain: str = "research"):
@@ -147,6 +225,20 @@ def create_app() -> FastAPI:
 
             init_vector_store()
             return {"documents": list_documents_with_counts(domain=domain)}
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    @app.delete("/api/documents")
+    def delete_document(title: str | None = None, domain: str | None = None):
+        try:
+            if not title:
+                return {"error": "Document title is required."}
+
+            removed_count = delete_document_by_title(title, domain=domain)
+            return {
+                "message": f"Document '{title}' deleted successfully." if removed_count else f"No document named '{title}' was found.",
+                "removed_count": removed_count,
+            }
         except Exception as exc:
             return {"error": str(exc)}
 
