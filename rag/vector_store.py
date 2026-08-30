@@ -76,6 +76,22 @@ def list_documents_with_counts(domain: str | None = None) -> list[dict]:
     return [{"title": row[0], "chunk_count": row[1], "domain": selected_domain} for row in rows]
 
 
+def delete_document_by_title(title: str, domain: str | None = None) -> int:
+    """Delete all chunks for one document title within the selected domain."""
+    selected_domain = (domain or "research").strip().lower()
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        if domain is not None:
+            cursor.execute(
+                "DELETE FROM document_chunks WHERE document_title = ? AND domain = ?",
+                (title, selected_domain),
+            )
+        else:
+            cursor.execute("DELETE FROM document_chunks WHERE document_title = ?", (title,))
+        conn.commit()
+        return cursor.rowcount
+
+
 if __name__ == "__main__":
     init_vector_store()
     print("[System] Vector store initialized.")
